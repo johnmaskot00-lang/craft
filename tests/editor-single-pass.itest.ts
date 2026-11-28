@@ -76,7 +76,7 @@ async function main() {
       const taskId = url.searchParams.get("taskId");
       assert.match(taskId || "", /^cta-[12]$/);
       if (mode === "cta-kie-fail" && taskId === "cta-2") {
-        return Response.json({ code: 200, data: { taskId, state: "fail", failMsg: "Provider rejected the task" } });
+        return Response.json({ code: 200, data: { taskId, state: "fail", failCode: "503", failMsg: "PRIVATE_KIE_DETAIL" } });
       }
       return Response.json({ code: 200, data: { taskId, state: "success", resultJson: JSON.stringify({ resultUrls: [`https://203.0.113.10/${taskId}.png`] }) } });
     }
@@ -311,7 +311,7 @@ async function main() {
       const after = (await storage.getUser(userId))!.credits;
       const actualIndex = (await storage.getProject(project.id))!.generatedCode;
       const actualAbout = (await storage.getProjectFile(project.id, "about.html"))!.code;
-      const jobs = await db.execute(sql`SELECT state, result FROM generation_jobs WHERE project_id = ${project.id}`);
+      const jobs = await db.execute(sql`SELECT id, state, result FROM generation_jobs WHERE project_id = ${project.id}`);
       if (isImageScenario(scenario)) {
         assert.equal((await readJson("/api/auth/user")).credits, after);
         assert.equal((await readJson(`/api/projects/${project.id}`)).generatedCode, actualIndex);
@@ -402,6 +402,15 @@ async function main() {
           assert.equal(imageRequests.length, shouldGenerate ? 2 : 0, `${scenario}: KIE calls`);
           if (scenario === "cta-kie-fail" || scenario === "cta-invalid-image") {
             assert.match(result.error, /Готово 1 из 2 изображений KIE/);
+            const detail = scenario === "cta-kie-fail"
+              ? /KIE завершил генерацию с ошибкой \(код 503\)/
+              : /Полученный файл не удалось декодировать/;
+            assert.match(result.error, detail);
+            assert.doesNotMatch(result.error, /PRIVATE_KIE_DETAIL/);
+            const job = await readJson(`/api/jobs/${jobs.rows[0].id}`);
+            assert.equal(job.state, "failed");
+            assert.match(job.error, detail);
+            assert.doesNotMatch(job.error, /PRIVATE_KIE_DETAIL/);
           }
           assert.deepEqual(await readJson(`/api/projects/${project.id}/images`), []);
           assert.equal((await imageDebits()).rows.length, imageDebitsBefore);

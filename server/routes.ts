@@ -3,7 +3,7 @@ import { createServer, type Server } from "http";
 import { intParam, idParam } from "./route-params";
 import { storage, VERSION_RETENTION_PER_PROJECT, publicUser, EditImageHoldExpired, EditCommitStatusUnknown } from "./storage";
 import { EDIT_IMAGE_LIMIT, planEditorImageSlots, replaceEditorImageSlots, requestedEditorImageCount } from "./editor-image-plan";
-import { generateEditorImage } from "./kie-editor-image";
+import { EditorImageError, generateEditorImage } from "./kie-editor-image";
 import {
   SCROLL_IMMERSION_COST,
   SW_SCENE_COUNT,
@@ -6896,16 +6896,34 @@ VIDEO_PROMPT (на английском) — ты КИНОРЕЖИССЁР го�
           try {
             // Wait for every upload to settle before rollback; a sibling must not
             // upload after we have queued cleanup for the finished batch.
-            const outcomes = await Promise.allSettled(imageSlots.map((slot) => withImageSlot(async () => {
-              const image = await generateEditorImage(key, slot.prompt, slot.ratio);
-              const url = await uploadToObjectStorage(image.buffer, image.mime, image.ext);
-              stagedEditImageUrls.push(url);
-              return { slot, url };
-            })));
+            const outcomes = await Promise.allSettled(imageSlots.map(async (slot) => {
+              let acquired = false;
+              try {
+                return await withImageSlot(async () => {
+                  acquired = true;
+                  const image = await generateEditorImage(key, slot.prompt, slot.ratio);
+                  const url = await uploadToObjectStorage(image.buffer, image.mime, image.ext).catch(() => {
+                    throw new EditorImageError("upload", "Не удалось сохранить изображение в хранилище сайта");
+                  });
+                  stagedEditImageUrls.push(url);
+                  return { slot, url };
+                });
+              } catch (error) {
+                if (acquired) throw error;
+                throw new EditorImageError("queue", "Очередь генерации изображений перегружена");
+              }
+            }));
             const urls = new Map<string, string>();
+            const imageFailures: string[] = [];
             for (const [index, outcome] of outcomes.entries()) {
               if (outcome.status === "rejected") {
-                console.warn("[EDIT] image failed", { projectId: project.id, image: index + 1, name: outcome.reason?.name });
+                const reason = outcome.reason;
+                const known = reason instanceof EditorImageError ? reason : undefined;
+                console.warn("[EDIT] image failed", {
+                  projectId: project.id, jobId: durableJobId, image: index + 1,
+                  stage: known?.stage ?? "unknown", code: known?.code,
+                });
+                imageFailures.push(`Изображение ${index + 1}: ${known?.message ?? "Не удалось обработать изображение"}.`);
                 continue;
               }
               const { slot, url } = outcome.value;
@@ -6913,7 +6931,7 @@ VIDEO_PROMPT (на английском) — ты КИНОРЕЖИССЁР го�
               savedImages.push({ name: `editor_${url.split("/").pop()!.split(".")[0]}`, url, prompt: slot.prompt });
             }
             if (savedImages.length !== requestedImages) {
-              throw new SinglePassEditError(`Готово ${savedImages.length} из ${requestedImages} изображений KIE. Правка не сохранена; за изображения ничего не списано.`);
+              throw new SinglePassEditError(`Готово ${savedImages.length} из ${requestedImages} изображений KIE. ${imageFailures.join(" ")} Правка не сохранена.`);
             }
             for (const change of verified) {
               change.after = replaceEditorImageSlots(change.after, urls);

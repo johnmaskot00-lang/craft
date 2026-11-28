@@ -766,15 +766,14 @@ export default function EditorPage() {
       text = "Размести прикреплённые медиафайлы на сайте в подходящих по смыслу секциях.";
     }
 
-    // Pull the live iframe DOM (includes in-progress contenteditable text even
-    // before blur) so the agent never redesigns against a stale page without
-    // the user's manual copy edits.
-    const liveHtml = await requestIframeCleanHtml();
-    if (liveHtml) latestEditHtmlRef.current = liveHtml;
+    // Only visual editing can leave uncommitted text in the iframe. Selector
+    // mode adds temporary classes and disables links in the preview DOM.
+    if (editModeRef.current) {
+      const liveHtml = await requestIframeCleanHtml();
+      if (liveHtml) latestEditHtmlRef.current = liveHtml;
+    }
 
-    // In-iframe visual edits are persisted asynchronously. Wait for the latest
-    // preview snapshot before the agent reads DB code, otherwise it patches a
-    // stale page that differs from what the user selected.
+    // Flush any actual visual edits before the agent reads the saved page.
     const pendingHtml = latestEditHtmlRef.current;
     if (pendingHtml) {
       const saveUrl = activeFile === "index.html"
