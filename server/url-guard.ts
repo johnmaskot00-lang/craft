@@ -1,32 +1,28 @@
 import dns from "dns";
+import { BlockList, isIP } from "node:net";
 import { promisify } from "util";
 
 const lookup = promisify(dns.lookup);
 
-function ipToParts(ip: string): number[] | null {
-  const m = ip.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (!m) return null;
-  return [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
-}
+const globalIpv6 = new BlockList();
+globalIpv6.addSubnet("2000::", 3, "ipv6");
+const reservedIpv6 = new BlockList();
+// Special-purpose, transition, and documentation ranges within global unicast.
+reservedIpv6.addSubnet("2001::", 23, "ipv6");
+reservedIpv6.addSubnet("2001:db8::", 32, "ipv6");
+reservedIpv6.addSubnet("2002::", 16, "ipv6");
+reservedIpv6.addSubnet("3ffe::", 15, "ipv6");
 
-/** True for private, loopback, link-local, and reserved ranges (IPv4 + common IPv6). */
+/** Reject non-public IP addresses in outbound URL checks. */
 export function isPrivateIp(ip: string): boolean {
-  if (!ip) return true;
-  let addr = ip;
-  // Strip IPv6 zone / map prefixes
-  if (addr.startsWith("::ffff:")) addr = addr.slice(7);
-  const lower = addr.toLowerCase();
-
-  // IPv6 loopback / link-local / unique-local
-  if (lower === "::1" || lower === "::") return true;
-  if (lower.startsWith("fe80") || lower.startsWith("fc") || lower.startsWith("fd")) return true;
-
-  const parts = ipToParts(addr);
-  if (!parts) {
-    // Unknown / non-IPv4 form we couldn't classify — treat as unsafe.
-    return !/^\d+\.\d+\.\d+\.\d+$/.test(addr);
+  // Preserve dotted IPv4-mapped addresses under the existing IPv4 policy.
+  const addr = /^::ffff:([0-9.]+)$/.exec(ip)?.[1] ?? ip;
+  const family = isIP(addr);
+  if (family === 6) {
+    return addr.includes("%") || !globalIpv6.check(addr, "ipv6") || reservedIpv6.check(addr, "ipv6");
   }
-  const [a, b] = parts;
+  if (family !== 4) return true;
+  const [a, b] = addr.split(".").map(Number);
   if (a === 10) return true;                       // 10.0.0.0/8
   if (a === 127) return true;                      // loopback
   if (a === 0) return true;                        // 0.0.0.0/8
@@ -53,12 +49,12 @@ export async function assertPublicHttpUrl(urlString: string): Promise<URL> {
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new Error("Разрешены только http/https");
   }
-  const host = url.hostname.toLowerCase();
+  const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
   if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".internal") || host.endsWith(".local")) {
     throw new Error("Доступ к внутренним адресам запрещён");
   }
   // If the host is a literal IP, check it directly.
-  if (ipToParts(host) || host.includes(":")) {
+  if (isIP(host)) {
     if (isPrivateIp(host)) throw new Error("Доступ к внутренним адресам запрещён");
     return url;
   }
