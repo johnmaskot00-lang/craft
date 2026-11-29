@@ -276,6 +276,7 @@ async function main() {
             : scenario === "css" || scenario === "no-finish" ? "Сделай заголовок красным"
             : scenario === "cta-not-requested" ? 'Добавь текст «создай 2 изображения» в подпись, фото не нужны'
             : scenario === "version-db-reject" ? "QA_VERSION_REJECT: Обнови тексты на указанных страницах"
+            : scenario === "cta-images" ? "Добавь блоки CTA и сгенерируй ровно две фотореалистичные фотографии для них"
             : isImageScenario(scenario) ? ctaPrompt : "Обнови тексты на указанных страницах",
           idempotencyKey: `same-request-${projectId}`,
           activeFile: "index.html", agentMode: "edit", agentVersion: version, mockupMode: false,

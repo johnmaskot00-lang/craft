@@ -11,13 +11,15 @@ const COUNT_WORDS: Record<string, number> = {
 const IMAGE_NOUN = "(?:изображени[\\p{L}]*|картин(?:к[\\p{L}]*|ок)|фото(?:графи[\\p{L}]*)?|иллюстраци[\\p{L}]*|images?|pictures?|photos?|illustrations?)";
 const COUNT = `(?:\\d+|${Object.keys(COUNT_WORDS).join("|")})`;
 const RECIPIENT = "(?:(?:мне|me)\\s+)?";
-const IMAGE_COUNT = `(?:(?<count>${COUNT})\\s+)?`;
-const IMAGE = `${IMAGE_COUNT}(?:(?:a|an|new|нов[а-яё]+)\\s+){0,2}${IMAGE_NOUN}(?![\\p{L}\\p{N}])`;
+const EXACT_COUNT = "(?:(?:ровно|exactly)\\s+)?";
+const IMAGE_COUNT = `(?:${EXACT_COUNT}(?<count>${COUNT})\\s+)?`;
+const IMAGE_MODIFIER = "(?:a|an|new|нов[а-яё]+|(?:photo-?)?realistic|(?:фото)?реалистичн[а-яё]+)";
+const IMAGE = `${IMAGE_COUNT}(?:${IMAGE_MODIFIER}\\s+){0,3}${IMAGE_NOUN}(?![\\p{L}\\p{N}])`;
 const DIRECT_VERB = "(?:сгенерируй(?:те)?|генерируй(?:те)?|создай(?:те)?|нарисуй(?:те)?|generate|create|draw)";
 const INDIRECT_VERB = "(?:(?:можешь|можете|прошу|нужно|надо)\\s+(?:сгенерировать|создать|нарисовать)|(?:can|could|would) you (?:generate|create|draw))";
 const GAP = "(?:\\s*,\\s*(?:пожалуйста|please)\\s*,?\\s+|\\s+)";
 // «Сделай» alone also describes resize/recolor. Require a new asset explicitly.
-const MAKE_NEW = `сделай(?:те)?${GAP}(?=${RECIPIENT}(?:${COUNT}\\s+)?нов[а-яё]+\\s+)`;
+const MAKE_NEW = `сделай(?:те)?${GAP}(?=${RECIPIENT}(?:${EXACT_COUNT}${COUNT}\\s+)?нов[а-яё]+\\s+)`;
 const REQUEST = new RegExp(`(?<![\\p{L}\\p{N}_])(?:(?:(?<indirect>${INDIRECT_VERB})|${DIRECT_VERB})${GAP}|${MAKE_NEW})${RECIPIENT}${IMAGE}`, "gu");
 const COMMAND_START = /^[\s*•–—-]*(?:(?:пожалуйста|please)[,\s]+)?$/u;
 const EDIT_COMMAND = /^\s*(?:добавь(?:те)?|придумай(?:те)?|обнови(?:те)?|переделай(?:те)?|сделай(?:те)?|add|update|build|design)\s+/u;
