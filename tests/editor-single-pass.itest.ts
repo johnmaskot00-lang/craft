@@ -1,5 +1,6 @@
 // Run with the media stub loader: all database and model calls are local fixtures.
 import assert from "node:assert/strict";
+import dns from "node:dns";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -12,7 +13,14 @@ import express from "express";
 import { objects } from "./media-stub.ts";
 
 const originalFetch = globalThis.fetch;
+const originalLookup = dns.lookup;
 const originalCwd = process.cwd();
+const kieImageHost = "tempfile.aiquickdraw.com";
+const kieImageOrigin = `https://${kieImageHost}`;
+const kieImageAddresses: dns.LookupAddress[] = [
+  { address: "104.26.14.32", family: 4 },
+  { address: "2606:4700:20::681a:e20", family: 6 },
+];
 const oldIndex = "<!doctype html><html><head><title>Site</title></head><body><main><h1>Old title</h1><p>Original copy.</p></main></body></html>";
 const oldAbout = "<!doctype html><html><head><title>About</title></head><body><main><p>Old description</p></main></body></html>";
 const newIndex = "<!doctype html><html><head><title>Site</title></head><body><main class=\"new-grid\"><section><h1>New layout</h1><p>Original copy.</p></section></main></body></html>";
@@ -55,6 +63,19 @@ async function main() {
   const modelRequests: Array<{ pathname: string; body: any }> = [];
   const imageRequests: Array<{ model: string; input: { prompt: string; aspect_ratio: string; resolution: string } }> = [];
   let concurrentKie: { started: () => void; release: Promise<void> } | undefined;
+  // The KIE CDN returns both public IPv4 and IPv6 addresses.
+  dns.lookup = new Proxy(originalLookup, {
+    apply(target, receiver, args) {
+      if (args[0] !== kieImageHost && args[0] !== "private-cdn.test") {
+        return Reflect.apply(target, receiver, args);
+      }
+      assert.equal(args[1]?.all, true);
+      const addresses = args[0] === kieImageHost
+        ? kieImageAddresses
+        : [...kieImageAddresses, { address: "fd00::1", family: 6 }];
+      queueMicrotask(() => args[2](null, addresses));
+    },
+  });
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (origin && url.origin === origin) return originalFetch(input, init);
@@ -78,9 +99,9 @@ async function main() {
       if (mode === "cta-kie-fail" && taskId === "cta-2") {
         return Response.json({ code: 200, data: { taskId, state: "fail", failCode: "503", failMsg: "PRIVATE_KIE_DETAIL" } });
       }
-      return Response.json({ code: 200, data: { taskId, state: "success", resultJson: JSON.stringify({ resultUrls: [`https://203.0.113.10/${taskId}.png`] }) } });
+      return Response.json({ code: 200, data: { taskId, state: "success", resultJson: JSON.stringify({ resultUrls: [`${kieImageOrigin}/${taskId}.png`] }) } });
     }
-    if (url.origin === "https://203.0.113.10") {
+    if (url.origin === kieImageOrigin) {
       assert.match(url.pathname, /^\/cta-[12]\.png$/);
       const bytes = mode === "cta-invalid-image" && url.pathname === "/cta-2.png"
         ? fixtureImages[1].subarray(0, 16) // PNG signature and a truncated header.
@@ -162,6 +183,11 @@ async function main() {
   const http = createServer(app);
   let closePool: (() => Promise<void>) | undefined;
   try {
+    const { assertPublicHttpUrl } = await import("../server/url-guard.ts");
+    await assert.rejects(assertPublicHttpUrl("https://private-cdn.test/image.png"), /Доступ к внутренним адресам запрещён/);
+    await assert.rejects(assertPublicHttpUrl("https://[::1]/image.png"), /Доступ к внутренним адресам запрещён/);
+    await assert.doesNotReject(assertPublicHttpUrl(`https://[${kieImageAddresses[1].address}]/image.png`));
+
     const schema = await import("../shared/schema.ts");
     const statements = await generateMigration(generateDrizzleJson({}), generateDrizzleJson(schema));
     await pgl.exec(statements.join("\n"));
@@ -491,6 +517,7 @@ async function main() {
     }
   } finally {
     globalThis.fetch = originalFetch;
+    dns.lookup = originalLookup;
     process.chdir(originalCwd);
     if (http.listening) await new Promise<void>((resolve, reject) => http.close((err) => err ? reject(err) : resolve()));
     await closePool?.();
